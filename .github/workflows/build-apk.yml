@@ -1,0 +1,226 @@
+
+name: Build GRASS Path To True God
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    paths:
+      - '**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build GRASS Android APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+
+    steps:
+      # 1. Checkout project
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      # 2. Install Java 17
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      # 3. Setup Android SDK
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      # 4. Install Android packages
+      - name: Install Android Build Tools
+        shell: bash
+        run: |
+          set -e
+
+          sdkmanager --install \
+            "platform-tools" \
+            "platforms;android-34" \
+            "build-tools;34.0.0" \
+            "cmdline-tools;latest"
+
+      # 5. Accept licenses
+      - name: Accept Android Licenses
+        shell: bash
+        run: |
+          set +o pipefail
+          yes | sdkmanager --licenses || true
+          echo "Android SDK licenses accepted"
+
+      # 6. Download Godot 4.4.1
+      - name: Install Godot Engine
+        shell: bash
+        run: |
+          set -e
+
+          wget -q \
+            https://github.com/godotengine/godot/releases/download/4.4.1-stable/Godot_v4.4.1-stable_linux.x86_64.zip \
+            -O godot.zip
+
+          unzip -q godot.zip -d godot-bin
+
+          chmod +x godot-bin/Godot_v4.4.1-stable_linux.x86_64
+
+          sudo mv godot-bin/Godot_v4.4.1-stable_linux.x86_64 /usr/local/bin/godot
+
+          godot --version
+
+      # 7. Install Android Export Templates
+      - name: Install Godot Export Templates
+        shell: bash
+        run: |
+          set -e
+
+          mkdir -p "$HOME/.local/share/godot/export_templates/4.4.1.stable"
+
+          wget -q \
+            https://github.com/godotengine/godot/releases/download/4.4.1-stable/Godot_v4.4.1-stable_export_templates.tpz \
+            -O templates.tpz
+
+          mkdir -p template-temp
+
+          unzip -q templates.tpz -d template-temp
+
+          find template-temp -type f -exec cp {} "$HOME/.local/share/godot/export_templates/4.4.1.stable/" \;
+
+          ls -lah "$HOME/.local/share/godot/export_templates/4.4.1.stable"
+
+      # 8. Configure Godot Android SDK
+      - name: Configure Godot Android SDK
+        shell: bash
+        run: |
+          mkdir -p "$HOME/.config/godot"
+
+          cat > "$HOME/.config/godot/editor_settings-4.4.tres" <<EOF
+          [gd_resource type="EditorSettings" format=3]
+
+          [resource]
+          export/android/android_sdk_path = "$ANDROID_HOME"
+          export/android/java_sdk_path = "$JAVA_HOME"
+          EOF
+
+      # 9. Generate Debug Keystore
+      - name: Generate Android Debug Keystore
+        shell: bash
+        run: |
+          mkdir -p "$HOME/.android"
+
+          keytool -genkeypair \
+            -keystore "$HOME/.android/debug.keystore" \
+            -storepass android \
+            -alias androiddebugkey \
+            -keypass android \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -dname "CN=Android Debug,O=Android,C=US"
+
+      # 10. Configure Android Export Preset
+      - name: Configure Android Export Preset
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+
+          path = Path("export_presets.cfg")
+
+          if not path.exists():
+              raise SystemExit("ERROR: export_presets.cfg tidak ditemukan!")
+
+          content = path.read_text()
+
+          sections = re.split(r'(?=^\[preset\.\d+\]\s*$)', content, flags=re.M)
+
+          output = []
+          found = False
+
+          for section in sections:
+              match = re.search(r'^\[preset\.(\d+)\]\s*$', section, re.M)
+
+              if match:
+                  index = match.group(1)
+                  name = re.search(r'^name="([^"]+)"', section, re.M)
+
+                  if name and name.group(1) == "Android":
+                      found = True
+                      options_header = f"[preset.{index}.options]"
+
+                      settings = [
+                          'keystore/debug="/home/runner/.android/debug.keystore"',
+                          'keystore/debug_user="androiddebugkey"',
+                          'keystore/debug_password="android"'
+                      ]
+
+                      if options_header in section:
+                          for setting in settings:
+                              key = setting.split("=")[0]
+                              pattern = rf'^{re.escape(key)}=.*$'
+
+                              if re.search(pattern, section, re.M):
+                                  section = re.sub(pattern, setting, section, flags=re.M)
+                              else:
+                                  section += "\n" + setting
+                      else:
+                          section += "\n" + options_header + "\n"
+                          section += "\n".join(settings) + "\n"
+
+              output.append(section)
+
+          if not found:
+              raise SystemExit('ERROR: Export preset bernama "Android" tidak ditemukan!')
+
+          path.write_text("".join(output))
+          print("Android debug keystore configured successfully.")
+          PY
+
+      # 11. Import Godot Project
+      - name: Import Godot Project
+        shell: bash
+        run: |
+          set -e
+
+          godot --headless --editor --path . --import
+
+      # 12. Export Android APK
+      - name: Export Android APK
+        shell: bash
+        run: |
+          set -e
+
+          mkdir -p build
+
+          godot --headless \
+            --path . \
+            --export-debug "Android" \
+            build/GRASS_PATH_TO_TRUE_GOD.apk
+
+      # 13. Check APK
+      - name: Check APK
+        shell: bash
+        run: |
+          set -e
+
+          if [ ! -f build/GRASS_PATH_TO_TRUE_GOD.apk ]; then
+            echo "ERROR: APK tidak ditemukan!"
+            exit 1
+          fi
+
+          ls -lh build/GRASS_PATH_TO_TRUE_GOD.apk
+
+      # 14. Upload APK Artifact
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: GRASS-PATH-TO-TRUE-GOD-APK
+          path: build/GRASS_PATH_TO_TRUE_GOD.apk
+          if-no-files-found: error
+          retention-days: 30
