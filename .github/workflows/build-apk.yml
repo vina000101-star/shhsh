@@ -1,0 +1,145 @@
+
+name: Build GRASS Android APK
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build GRASS Path To True God
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Install Java JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK Components
+        shell: bash
+        run: |
+          set -e
+          sdkmanager --licenses || true
+
+          sdkmanager \
+            "platform-tools" \
+            "platforms;android-35" \
+            "build-tools;35.0.0" \
+            "build-tools;33.0.2"
+
+      - name: Download Godot 4.4.1
+        shell: bash
+        run: |
+          set -e
+
+          wget -q \
+            https://github.com/godotengine/godot/releases/download/4.4.1-stable/Godot_v4.4.1-stable_linux.x86_64.zip \
+            -O godot.zip
+
+          unzip -q godot.zip -d godot-bin
+
+          chmod +x godot-bin/Godot_v4.4.1-stable_linux.x86_64
+
+          sudo mv godot-bin/Godot_v4.4.1-stable_linux.x86_64 /usr/local/bin/godot
+
+          godot --version
+
+      - name: Install Godot Android Export Templates
+        shell: bash
+        run: |
+          set -e
+
+          wget -q \
+            https://github.com/godotengine/godot/releases/download/4.4.1-stable/Godot_v4.4.1-stable_export_templates.tpz \
+            -O templates.tpz
+
+          mkdir -p "$HOME/.local/share/godot/export_templates/4.4.1.stable"
+
+          unzip -q templates.tpz -d template-extract
+
+          cp -a template-extract/templates/. \
+            "$HOME/.local/share/godot/export_templates/4.4.1.stable/"
+
+          ls -lh "$HOME/.local/share/godot/export_templates/4.4.1.stable/"
+
+      - name: Extract Game Source
+        shell: bash
+        run: |
+          set -e
+
+          unzip -o GRASS_PATH_TO_TRUE_GOD_SOURCE.zip -d .
+
+          test -f project.godot
+          test -f export_presets.cfg
+
+      - name: Configure Android Environment
+        shell: bash
+        run: |
+          set -e
+
+          mkdir -p "$HOME/.android"
+          mkdir -p "$HOME/.config/godot"
+
+          keytool -genkeypair \
+            -keystore "$HOME/.android/debug.keystore" \
+            -storepass android \
+            -keypass android \
+            -alias androiddebugkey \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -dname "CN=Android Debug,O=Android,C=US"
+
+          cat > "$HOME/.config/godot/editor_settings-4.tres" <<EOF
+          [gd_resource type="EditorSettings" format=3]
+
+          [resource]
+          export/android/java_sdk_path = "$JAVA_HOME"
+          export/android/android_sdk_path = "$ANDROID_HOME"
+          EOF
+
+          cat >> export_presets.cfg <<EOF
+
+          keystore/debug="$HOME/.android/debug.keystore"
+          keystore/debug_user="androiddebugkey"
+          keystore/debug_password="android"
+          EOF
+
+      - name: Import Godot Project
+        shell: bash
+        run: |
+          godot --headless --editor --path . --quit
+
+      - name: Export Android APK
+        shell: bash
+        run: |
+          set -e
+
+          mkdir -p build
+
+          godot --headless \
+            --path . \
+            --export-debug "Android" \
+            build/GRASS_PATH_TO_TRUE_GOD.apk
+
+          test -s build/GRASS_PATH_TO_TRUE_GOD.apk
+
+      - name: Upload Android APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: GRASS-PATH-TO-TRUE-GOD-APK
+          path: build/GRASS_PATH_TO_TRUE_GOD.apk
+          if-no-files-found: error
+          retention-days: 7
